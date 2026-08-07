@@ -6,6 +6,7 @@ import base64
 import json
 import mimetypes
 import tempfile
+import time
 from pathlib import Path
 from urllib.parse import urljoin
 
@@ -42,39 +43,64 @@ def test_server(base_url: str, api_key: str) -> str:
     return "❌ Could not verify the server. " + "; ".join(errors)
 
 
-def _audio_result(response: requests.Response) -> str:
-    content_type = response.headers.get("content-type", "").lower()
-    suffix = ".wav"
-    if "mpeg" in content_type:
-        suffix = ".mp3"
-    if content_type.startswith("audio/") or "octet-stream" in content_type:
-        data = response.content
-    else:
-        try:
-            body = response.json()
-        except (requests.JSONDecodeError, json.JSONDecodeError) as exc:
-            raise VocalhostError("The server did not return audio or valid JSON.") from exc
-        if body.get("audio"):
-            try:
-                data = base64.b64decode(body["audio"])
-            except Exception as exc:
-                raise VocalhostError("The server returned invalid base64 audio.") from exc
-        elif body.get("audio_url"):
-            try:
-                audio_response = requests.get(body["audio_url"], timeout=120)
-                audio_response.raise_for_status()
-                data = audio_response.content
-                suffix = mimetypes.guess_extension(
-                    audio_response.headers.get("content-type", "").split(";")[0]
-                ) or suffix
-            except requests.RequestException as exc:
-                raise VocalhostError(f"Could not download returned audio: {exc}") from exc
-        else:
-            raise VocalhostError("The JSON response contains neither `audio` nor `audio_url`.")
-    target = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
+def _parse_content_type(response: requests.Response) -> str:
+    return response.headers.get("content-type", "").lower().split(";")[0].strip()
+
+
+def _write_audio(data: bytes, suffix: str = ".wav") -> str:
+    target = tempfile.NamedTemporaryFile(delete=False, prefix="vocalhost-", suffix=suffix)
     target.write(data)
     target.close()
     return target.name
+
+
+def _audio_result(response: requests.Response) -> str:
+    content_type = _parse_content_type(response)
+    suffix = ".mp3" if content_type == "audio/mpeg" else ".wav"
+    body = response.content.lstrip()
+    if content_type.startswith("audio/") or content_type == "application/octet-stream":
+        return _write_audio(response.content, suffix)
+    if body[:1] in (b"{", b"["):
+        try:
+            parsed = response.json()
+        except (requests.JSONDecodeError, json.JSONDecodeError) as exc:
+            raise VocalhostError("The server did not return audio or valid JSON.") from exc
+        if not isinstance(parsed, dict):
+            raise VocalhostError("The server returned JSON that is not an object.")
+        if parsed.get("audio"):
+            try:
+                data = base64.b64decode(parsed["audio"])
+            except Exception as exc:
+                raise VocalhostError("The server returned invalid base64 audio.") from exc
+            return _write_audio(data)
+        if parsed.get("audio_url"):
+            try:
+                audio_url = urljoin(response.url, str(parsed["audio_url"]))
+                audio_response = requests.get(audio_url, timeout=120)
+                audio_response.raise_for_status()
+                suffix = mimetypes.guess_extension(_parse_content_type(audio_response)) or suffix
+                return _write_audio(audio_response.content, suffix)
+            except requests.RequestException as exc:
+                raise VocalhostError(f"Could not download returned audio: {exc}") from exc
+        raise VocalhostError("The JSON response contains neither `audio` nor `audio_url`.")
+    if content_type.startswith("text/"):
+        raise VocalhostError("The server did not return audio or valid JSON.")
+    return _write_audio(response.content, suffix)
+
+
+def _purge_stale_outputs(max_age_seconds: int = 24 * 60 * 60) -> None:
+    """Remove old Vocalhost temp files left behind by interrupted sessions."""
+    try:
+        directory = Path(tempfile.gettempdir())
+    except OSError:
+        return
+    cutoff = time.time() - max_age_seconds
+    for entry in directory.glob("vocalhost-*"):
+        try:
+            if entry.is_file() and entry.stat().st_mtime < cutoff:
+                entry.unlink()
+        except OSError:
+            pass
 
 
 def synthesize(

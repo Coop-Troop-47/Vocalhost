@@ -2,9 +2,46 @@ from __future__ import annotations
 
 import gradio as gr
 
-from vocalhost.client import VocalhostError, synthesize, test_server
+from vocalhost.client import VocalhostError, _purge_stale_outputs, synthesize, test_server
+from vocalhost.config import load_config, save_config
 from vocalhost.models import PROFILES, profiles_for_family
 from vocalhost.runtime import check_runtime, install_llama
+
+
+def save_settings(
+    family: str,
+    profile: str,
+    runtime: str,
+    model: str,
+    llama_executable: str,
+    base_url: str,
+    api_key: str,
+    repo_url: str,
+    install_dir: str,
+    voice: str,
+    speed: float,
+    temperature: float,
+    top_p: float,
+    seed: int,
+) -> str:
+    return save_config(
+        {
+            "family": family,
+            "profile": profile,
+            "runtime": runtime,
+            "model": model,
+            "llama_executable": llama_executable,
+            "base_url": base_url,
+            "api_key": api_key,
+            "repo_url": repo_url,
+            "install_dir": install_dir,
+            "voice": voice,
+            "speed": speed,
+            "temperature": temperature,
+            "top_p": top_p,
+            "seed": seed,
+        }
+    )
 
 
 CSS = """
@@ -32,6 +69,26 @@ RUNTIMES = {
 }
 
 
+def _sanitize_settings() -> dict[str, object]:
+    """Load saved settings, falling back to defaults for any stale value."""
+    settings = load_config()
+    family = str(settings["family"])
+    if family not in FAMILIES:
+        family = next(iter(FAMILIES))
+    choices = profiles_for_family(family)
+    profile = str(settings["profile"])
+    if profile not in PROFILES or PROFILES[profile].family != family:
+        profile = choices[0]
+    runtime = str(settings["runtime"])
+    if runtime not in PROFILES[profile].runtimes:
+        runtime = PROFILES[profile].runtimes[0]
+    settings.update(family=family, profile=profile, runtime=runtime)
+    return settings
+
+
+SETTINGS = _sanitize_settings()
+
+
 def family_help(name: str) -> str:
     return f"### What this choice means\n{FAMILIES[name]}"
 
@@ -44,20 +101,25 @@ def change_family(name: str):
     choices = profiles_for_family(name)
     profile_name = choices[0]
     profile = PROFILES[profile_name]
+    runtime_name = profile.runtimes[0]
     return (
         gr.update(choices=choices, value=profile_name),
-        gr.update(choices=list(profile.runtimes), value=profile.runtimes[0]),
+        gr.update(choices=list(profile.runtimes), value=runtime_name),
         f"### Model capabilities\n{profile.note}",
         gr.update(visible=profile.cloning),
+        family_help(name),
+        runtime_help(runtime_name),
     )
 
 
 def change_profile(name: str):
     profile = PROFILES[name]
+    runtime_name = profile.runtimes[0]
     return (
-        gr.update(choices=list(profile.runtimes), value=profile.runtimes[0]),
+        gr.update(choices=list(profile.runtimes), value=runtime_name),
         f"### Model capabilities\n{profile.note}",
         gr.update(visible=profile.cloning),
+        runtime_help(runtime_name),
     )
 
 
@@ -68,7 +130,7 @@ def run(*args):
         raise gr.Error(str(exc)) from exc
 
 
-with gr.Blocks(title="Vocalhost — local voice studio", css=CSS, theme=gr.themes.Base()) as demo:
+with gr.Blocks(title="Vocalhost — local voice studio") as demo:
     gr.HTML("""<section class='hero'><div class='eyebrow'>Your voice models • your machine</div>
     <h1>Vocalhost</h1><p>A friendly local control room for voice cloning and text to speech.
     Keep model runtimes separate, then bring them together in one clean studio.</p></section>""")
@@ -78,33 +140,35 @@ with gr.Blocks(title="Vocalhost — local voice studio", css=CSS, theme=gr.theme
             gr.Markdown("## Connect a model\nVocalhost is the dashboard; your inference server does the heavy GPU work. This makes Windows upgrades and model-specific dependencies much safer.")
             with gr.Row():
                 with gr.Column(scale=2):
-                    family = gr.Dropdown(list(FAMILIES), value="Qwen voice / TTS", label="Model family", info="Choose the family actually loaded by your server—not the voice you want to imitate.")
-                    profile = gr.Dropdown(profiles_for_family("Qwen voice / TTS"), value="Qwen3-TTS Base", label="Model type", info="This prevents choosing cloning or runtimes that the checkpoint type does not support.")
-                    runtime = gr.Dropdown(list(PROFILES["Qwen3-TTS Base"].runtimes), value="llama.cpp / GGUF", label="Inference runtime", info="GGUF is a file format; it only works when the selected llama.cpp build implements this speech architecture and audio pipeline.")
-                    model = gr.Textbox(label="Model ID", placeholder="Example: the exact organization/checkpoint name", info="Copy this from the server startup output or model page. Similar names can require different code.")
-                    llama_executable = gr.Textbox(label="llama-server executable (GGUF only)", placeholder=r"C:\Vocalhost\llama.cpp\build\bin\Release\llama-server.exe")
-                    base_url = gr.Textbox(value="http://127.0.0.1:8000", label="Inference server URL", info="The local address printed by the model server. 127.0.0.1 means only this PC can reach it.")
-                    api_key = gr.Textbox(label="API key (usually blank locally)", type="password")
+                    family = gr.Dropdown(list(FAMILIES), value=SETTINGS["family"], label="Model family", info="Choose the family actually loaded by your server—not the voice you want to imitate.")
+                    profile = gr.Dropdown(profiles_for_family(str(SETTINGS["family"])), value=str(SETTINGS["profile"]), label="Model type", info="This prevents choosing cloning or runtimes that the checkpoint type does not support.")
+                    runtime = gr.Dropdown(list(PROFILES[str(SETTINGS["profile"])].runtimes), value=str(SETTINGS["runtime"]), label="Inference runtime", info="GGUF is a file format; it only works when the selected llama.cpp build implements this speech architecture and audio pipeline.")
+                    model = gr.Textbox(value=str(SETTINGS["model"]), label="Model ID", placeholder="Example: the exact organization/checkpoint name", info="Copy this from the server startup output or model page. Similar names can require different code.")
+                    llama_executable = gr.Textbox(value=str(SETTINGS["llama_executable"]), label="llama-server executable (GGUF only)", placeholder=r"C:\Vocalhost\llama.cpp\build\bin\Release\llama-server.exe")
+                    base_url = gr.Textbox(value=str(SETTINGS["base_url"]), label="Inference server URL", info="The local address printed by the model server. 127.0.0.1 means only this PC can reach it.")
+                    api_key = gr.Textbox(value=str(SETTINGS["api_key"]), label="API key (usually blank locally)", type="password")
                     connect = gr.Button("Test connection")
                     connection = gr.Markdown()
                     with gr.Accordion("Install or check llama.cpp", open=False):
-                        repo_url = gr.Textbox(value="https://github.com/OpenMOSS/llama.cpp", label="Documented speech-fork repository", info="Do not use an arbitrary fork. For Qwen, paste the URL documented by your chosen GGUF implementation.")
-                        install_dir = gr.Textbox(value=r"C:\Vocalhost\runtimes\llama.cpp", label="Install folder")
+                        repo_url = gr.Textbox(value=str(SETTINGS["repo_url"]), label="Documented speech-fork repository", info="Do not use an arbitrary fork. For Qwen, paste the URL documented by your chosen GGUF implementation.")
+                        install_dir = gr.Textbox(value=str(SETTINGS["install_dir"]), label="Install folder")
                         with gr.Row():
                             check_button = gr.Button("Check runtime")
                             install_button = gr.Button("Clone and build")
                         runtime_status = gr.Markdown()
+                    with gr.Row():
+                        save_button = gr.Button("Save settings", variant="secondary")
+                        saved_status = gr.Markdown()
                 with gr.Column(scale=1):
-                    family_note = gr.Markdown(family_help("Qwen voice / TTS"), elem_classes="vh-note")
-                    runtime_note = gr.Markdown(runtime_help("llama.cpp / GGUF"), elem_classes="vh-note")
-                    profile_note = gr.Markdown(f"### Model capabilities\n{PROFILES['Qwen3-TTS Base'].note}", elem_classes="vh-note")
+                    family_note = gr.Markdown(family_help(str(SETTINGS["family"])), elem_classes="vh-note")
+                    runtime_note = gr.Markdown(runtime_help(str(SETTINGS["runtime"])), elem_classes="vh-note")
+                    profile_note = gr.Markdown(f"### Model capabilities\n{PROFILES[str(SETTINGS['profile'])].note}", elem_classes="vh-note")
                     gr.Markdown("""### Before downloading weights
 **VRAM** is fast memory on the graphics card; **RAM** is normal system memory. A model must fit where its runtime loads it. Leave headroom for generation.
 
 **Quantisation** stores weights with fewer bits. 8-bit generally saves memory with a small quality cost; 4-bit saves more but may reduce quality or be unsupported. Never select a quantisation merely because its filename is smaller—your serving runtime must support that exact format.
 
 **Precision** (`bf16`, `fp16`, `fp32`) is not the same as quantisation. Modern NVIDIA cards commonly use bf16/fp16; CPU operation often needs fp32 and is much slower. Follow the model/runtime documentation over guesswork.""")
-            family.change(family_help, family, family_note)
             runtime.change(runtime_help, runtime, runtime_note)
             connect.click(test_server, [base_url, api_key], connection)
             check_button.click(check_runtime, [runtime, llama_executable], runtime_status)
@@ -114,7 +178,7 @@ with gr.Blocks(title="Vocalhost — local voice studio", css=CSS, theme=gr.theme
             with gr.Row():
                 with gr.Column(scale=3):
                     text = gr.Textbox(lines=7, label="Text to speak", placeholder="Write naturally. Punctuation controls rhythm and pauses.", info="Start with one or two sentences while testing; long passages need more memory and are harder to retry.")
-                    voice = gr.Textbox(value="default", label="Built-in voice / speaker name", info="Used for normal TTS. It must match a voice exposed by your selected model server.")
+                    voice = gr.Textbox(value=str(SETTINGS["voice"]), label="Built-in voice / speaker name", info="Used for normal TTS. It must match a voice exposed by your selected model server.")
                     with gr.Accordion("Voice cloning (optional)", open=True) as reference_group:
                         gr.Markdown("Upload a clean sample only when you have permission. If blank, Vocalhost performs ordinary TTS.")
                         reference = gr.Audio(type="filepath", sources=["upload", "microphone"], label="Reference voice", format="wav")
@@ -144,10 +208,10 @@ Change **one setting at a time**, listen, and keep notes. Model-specific default
 
 Temperature and top-p interact. Raising both can increase variety **and** mistakes. They do not improve a bad recording or fix an incompatible checkpoint.""")
             with gr.Row():
-                speed = gr.Slider(.5, 1.5, 1.0, .05, label="Speed")
-                temperature = gr.Slider(.1, 1.5, .7, .05, label="Temperature")
-                top_p = gr.Slider(.1, 1.0, .9, .05, label="Top-p")
-                seed = gr.Number(value=0, precision=0, label="Seed")
+                speed = gr.Slider(.5, 1.5, float(SETTINGS["speed"]), .05, label="Speed")
+                temperature = gr.Slider(.1, 1.5, float(SETTINGS["temperature"]), .05, label="Temperature")
+                top_p = gr.Slider(.1, 1.0, float(SETTINGS["top_p"]), .05, label="Top-p")
+                seed = gr.Number(value=int(SETTINGS["seed"]), precision=0, label="Seed")
             gr.Markdown("""### A practical hardware checklist
 1. Identify your GPU model and VRAM in **Task Manager → Performance → GPU**.
 2. Read the checkpoint's model card and serving runtime instructions.
@@ -157,13 +221,20 @@ Temperature and top-p interact. Raising both can increase variety **and** mistak
 
 If generation is slow but memory is stable, the setup may simply be compute-limited. If it crashes with “out of memory,” shorten the text/reference, close GPU-heavy apps, or choose a supported smaller/quantised checkpoint.""")
 
-    family.change(change_family, family, [profile, runtime, profile_note, reference_group])
-    profile.change(change_profile, profile, [runtime, profile_note, reference_group])
+    family.change(change_family, family, [profile, runtime, profile_note, reference_group, family_note, runtime_note])
+    profile.change(change_profile, profile, [runtime, profile_note, reference_group, runtime_note])
+    save_button.click(
+        save_settings,
+        [family, profile, runtime, model, llama_executable, base_url, api_key, repo_url, install_dir, voice, speed, temperature, top_p, seed],
+        saved_status,
+    )
     generate.click(
         run,
         [profile, runtime, llama_executable, base_url, api_key, model, text, voice, reference, reference_text, speed, temperature, top_p, seed],
         [output, status],
     )
 
+_purge_stale_outputs()
+
 if __name__ == "__main__":
-    demo.launch(inbrowser=True, server_name="127.0.0.1")
+    demo.launch(inbrowser=True, server_name="127.0.0.1", css=CSS)

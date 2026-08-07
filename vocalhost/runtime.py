@@ -57,14 +57,17 @@ def install_llama(repo_url: str, install_dir: str) -> str:
             return f"❌ Could not install {', '.join(missing)} with winget: {exc}"
         return f"✅ Installed {', '.join(missing)}. Restart Vocalhost so Windows refreshes PATH, then click Clone and build again."
     target = Path(install_dir).expanduser().resolve()
+    cuda_toolkit = shutil.which("nvcc") or shutil.which("nvidia-smi")
+    cuda_flag = "-DGGML_CUDA=ON" if cuda_toolkit else "-DGGML_CUDA=OFF"
     try:
         if not target.exists():
             subprocess.run(["git", "clone", "--depth", "1", repo_url, str(target)], check=True, timeout=600)
-        subprocess.run(["cmake", "-S", str(target), "-B", str(target / "build"), "-DGGML_CUDA=ON"], check=True, timeout=300)
+        subprocess.run(["cmake", "-S", str(target), "-B", str(target / "build"), cuda_flag], check=True, timeout=300)
         subprocess.run(["cmake", "--build", str(target / "build"), "--config", "Release", "-j"], check=True, timeout=1800)
     except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         return f"❌ Build failed: {exc}. Review the fork's build instructions and CUDA requirements."
     matches = list((target / "build").rglob("llama-server.exe"))
     if not matches:
         return "⚠️ Build finished, but llama-server.exe was not found. Check the fork's documentation."
-    return f"✅ Built llama.cpp. Set the executable field to `{matches[0]}`."
+    gpu_note = "" if cuda_toolkit else " No CUDA toolkit was detected, so the build is CPU-only."
+    return f"✅ Built llama.cpp.{gpu_note} Set the executable field to `{matches[0]}`."

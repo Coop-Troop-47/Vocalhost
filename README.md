@@ -14,16 +14,41 @@ are interchangeable.
 
 Or, to install manually, open PowerShell in this folder:
 
-2. Create an environment: `py -3.11 -m venv .venv`
-3. Activate it: `.\.venv\Scripts\Activate.ps1`
-4. Install the UI: `pip install -r requirements.txt`
-5. Start Vocalhost: `python app.py`
+1. Create an environment: `py -3.11 -m venv .venv`
+2. Activate it: `.\.venv\Scripts\Activate.ps1`
+3. Install the UI: `pip install -r requirements.txt`
+4. Start Vocalhost: `python app.py`
 
 Vocalhost opens at `http://127.0.0.1:7860`. The model itself runs in its own
 server/environment. This deliberate separation prevents the incompatible CUDA,
 PyTorch and attention-library requirements of the three model families from
 breaking the UI. Choose the family and runtime, enter that server's URL and model ID, then
 use **Test connection**.
+
+## Saved settings
+
+Your server URL, model ID, voice, tuning values and llama.cpp paths are stored in
+`vocalhost.json` next to `app.py`. Click **Save settings** in Setup to persist the
+current form; the next launch restores it. The file stays local to your machine
+and contains only the values you typed (including your API key, if you use one);
+it is already listed in `.gitignore`. If you edit it by hand, a missing or
+invalid value silently falls back to its default.
+
+## Running on macOS or Linux
+
+The interface itself is cross-platform: create a virtual environment, install
+`requirements.txt`, and run `python app.py`. Only the automatic llama.cpp setup
+(Clone and build) is Windows-specific; elsewhere, build the documented speech fork
+yourself with CMake and paste the resulting `llama-server` path into Setup.
+
+## Running the tests
+
+```
+python -m unittest discover -s tests
+```
+
+Tests cover the compatibility rules, the response-parsing contract (raw audio,
+base64 JSON, `audio_url`), preflight validation, and settings persistence.
 
 ## llama.cpp and GGUF support
 
